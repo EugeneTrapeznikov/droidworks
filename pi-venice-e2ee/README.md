@@ -75,6 +75,8 @@ Each model completion uses a fresh helper and fresh attestation retrieval. The e
 
 There are no automatic inference retries or alternate-provider/plaintext fallbacks. A verification rejection may follow billable inference. Retry deliberately after resolving the cause.
 
+Only the two non-billable lookups are retried: each attestation and receipt fetch gets up to three retries with 2 s, 8 s, and 20 s backoff on HTTP 429 or 503, because Venice throttles those endpoints. The turn itself is never replayed. A throttle that outlasts the retries is reported as `upstream`, never as a verification failure.
+
 ## Models
 
 Discovery uses the public Venice catalog. An eligible model must advertise online text inference, `near-v4`, E2EE, TEE attestation, and native function calling, and have a reviewed route/canonical-name mapping in this package. Unknown canonical mappings are excluded.

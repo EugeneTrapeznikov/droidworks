@@ -3,6 +3,39 @@ import { BASE_URL, CHAT_URL, ERROR_CODES, MAX_BODY_BYTES, MAX_REQUEST_BYTES, MOD
 const signingAlgo = 'ed25519';
 const fail = (code) => { throw Object.assign(new Error('Venice request failed'), { safeCode: code }); };
 
+// Retryable upstream conditions on the non-billable attestation/receipt lookups.
+const RETRY_STATUSES = Object.freeze([429, 503]);
+const RETRY_DELAYS_MS = Object.freeze([2000, 8000, 20000]); // Three retries outlast the observed ~40 s attestation window.
+
+/** SDK failures nest the original transport error, so the status can sit at any depth. */
+function upstreamStatusOf(error) {
+  for (let current = error, depth = 0; current && depth < 4; current = current.cause, depth++) {
+    if (Number.isInteger(current.upstreamStatus) && current.upstreamStatus >= 400 && current.upstreamStatus <= 599) return current.upstreamStatus;
+    const status = current.failure?.details?.status ?? current.status;
+    if (Number.isInteger(status) && status >= 400 && status <= 599) return status;
+  }
+  return undefined;
+}
+
+const sleep = (ms, signal) => new Promise((resolve, reject) => {
+  const timer = setTimeout(done, ms);
+  const abort = () => { clearTimeout(timer); reject(Object.assign(new Error('Aborted'), { safeCode: 'aborted' })); };
+  function done() { signal?.removeEventListener('abort', abort); resolve(); }
+  if (signal?.aborted) return abort();
+  signal?.addEventListener('abort', abort, { once: true });
+});
+
+/** Attestation and signature lookups are not billable, so a bounded retry is safe there. */
+async function withRateLimitRetry(operation, signal) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await operation(); } catch (error) {
+      if (attempt >= RETRY_DELAYS_MS.length || !RETRY_STATUSES.includes(upstreamStatusOf(error))) throw error;
+      signal?.throwIfAborted();
+      await sleep(RETRY_DELAYS_MS[attempt], signal);
+    }
+  }
+}
+
 export async function readBounded(body, limit = MAX_BODY_BYTES, signal) {
   if (!body) return Buffer.alloc(0);
   const reader = body.getReader(), chunks = [];
@@ -102,7 +135,7 @@ export async function execute(payload, { sdk, fetch: fetchImpl = globalThis.fetc
     };
     enterStage('attest');
     const client = new sdk.AttestationClient({ apiKey, baseUrl: BASE_URL, fetch: scopedFetch });
-    const fetched = await client.fetchModelAttestations({ model: alias, signingAlgo });
+    const fetched = await withRateLimitRetry(() => client.fetchModelAttestations({ model: alias, signingAlgo }), signal);
     enterStage('verify');
     if (!fetched.attestations?.length || !fetched.clientBinding) fail('verification');
     const verified = [];
@@ -142,7 +175,7 @@ export async function execute(payload, { sdk, fetch: fetchImpl = globalThis.fetc
     const plaintext = await readBounded(decrypted.body, MAX_BODY_BYTES, signal);
     const completion = await inspectCompletion(plaintext, payload.stream);
     enterStage('receipt');
-    const signature = await client.fetchCompletionSignature({ completionId: completion.id, signingAlgo });
+    const signature = await withRateLimitRetry(() => client.fetchCompletionSignature({ completionId: completion.id, signingAlgo }), signal);
     enterStage('verify');
     if (signature.kind !== 'provider_tee') fail('verification');
     const candidates = sdk.findModelAttestationsForSignature({ attestations: verified, signature });
@@ -153,9 +186,11 @@ export async function execute(payload, { sdk, fetch: fetchImpl = globalThis.fetc
     if (!completion.actionable) fail('empty');
     return { type: 'response', status: 200, contentType: payload.stream ? 'text/event-stream' : 'application/json', body: plaintext.toString('base64') };
   } catch (error) {
+    // The SDK wraps HTTP failures in its own ApiError, which carries the status under failure.details.
+    const upstreamStatus = upstreamStatusOf(error);
     const result = { type: 'error', code: signal?.aborted ? 'aborted' : stage === 'verify' ? 'verification' : ERROR_CODES.includes(error?.safeCode) ? error.safeCode :
-      (['attest', 'verify', 'encrypt', 'decrypt', 'receipt'].includes(stage) ? 'verification' : 'runtime'), stage };
-    if (result.code === 'upstream' && Number.isInteger(error.upstreamStatus) && error.upstreamStatus >= 100 && error.upstreamStatus <= 599) result.upstreamStatus = error.upstreamStatus;
+      upstreamStatus !== undefined ? 'upstream' : (['attest', 'verify', 'encrypt', 'decrypt', 'receipt'].includes(stage) ? 'verification' : 'runtime'), stage };
+    if (result.code === 'upstream') result.upstreamStatus = upstreamStatus;
     return result;
   }
 }

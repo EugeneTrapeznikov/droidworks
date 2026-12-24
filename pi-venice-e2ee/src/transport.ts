@@ -14,8 +14,10 @@ export interface VerifiedFetchConfig {
 function failure(code: string, stage: string): Response {
   const message = code === "empty" ? "Venice returned no answer or tool call."
     : code === "verification" ? "Venice E2EE verification failed. No answer was released."
+    : code === "upstream" ? "Venice E2EE upstream refused the request; retry shortly."
     : code === "runtime" ? `Venice E2EE runtime unavailable. Node ${MIN_NODE.join(".")} or newer is required.`
     : "Venice E2EE request stopped without fallback.";
+  // No numeric status crosses to Pi: digits make Pi treat the turn as retryable, which would repeat billable inference.
   return new Response(JSON.stringify({ error: { message, type: "venice_e2ee_error", code, stage } }), {
     status: 400, headers: { "content-type": "application/json" },
   });

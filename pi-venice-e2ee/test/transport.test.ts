@@ -224,6 +224,7 @@ test("createVerifiedFetch has fixed non-retryable errors and no numeric SDK or c
     if (code === "empty") assert.equal(value.error.message, "Venice returned no answer or tool call.");
     if (code === "verification") assert.match(value.error.message, /verification failed/);
     if (code === "runtime") assert.equal(value.error.message, "Venice E2EE runtime unavailable. Node 24.22.1 or newer is required.");
+    if (code === "upstream") assert.match(value.error.message, /upstream refused the request/);
     assert.equal(h.children.length, 1);
   }
 });

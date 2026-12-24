@@ -25,12 +25,14 @@ function fixture(options = {}) {
       constructor(config) { this.config = config; assert.equal(config.baseUrl, BASE_URL); }
       async fetchModelAttestations(args) {
         calls.push('fetchAttestation'); assert.deepEqual(args, { model: alias, signingAlgo: 'ed25519' });
+        if (options.throttle?.[0] === 'attestation' && options.throttle[1]-- > 0) throw sdkFailure(options.throttle[2]);
         if (options.badMetadata) await this.config.fetch(options.badMetadata, { headers: { Authorization: `Bearer ${secret}` } });
         await this.config.fetch(`${BASE_URL}/attestation/report?model=${alias}&signing_algo=ed25519&nonce=abc`, { headers: { Authorization: `Bearer ${secret}` } });
         return { attestations: options.noReports ? [] : rawReports, clientBinding: options.noBinding ? undefined : binding };
       }
       async fetchCompletionSignature(args) {
         calls.push('signature'); assert.deepEqual(args, { completionId: 'completion-1', signingAlgo: 'ed25519' });
+        if (options.throttle?.[0] === 'signature' && options.throttle[1]-- > 0) throw sdkFailure(options.throttle[2]);
         await this.config.fetch(`${BASE_URL}/signature/completion-1?signing_algo=ed25519`, { headers: { Authorization: `Bearer ${secret}` } });
         if (options.noReceipt) throw new Error(secret);
         return { kind: options.kind ?? 'provider_tee', signer: 'attested' };
@@ -139,6 +141,40 @@ for (const [name, options, code, postCount] of [
   assert.equal(JSON.stringify(result).includes(secret), false); assert.equal(Object.hasOwn(result, 'body'), false);
   if (options.status) assert.equal(result.upstreamStatus, options.status);
 });
+
+for (const [label, stage] of [['attestation', 'attest'], ['signature', 'receipt']]) for (const status of [429, 503]) test(`engine reports SDK-surfaced ${label} HTTP ${status} as upstream, not verification`, async () => {
+  const f = fixture();
+  const sdk = { ...f.sdk, AttestationClient: class extends f.sdk.AttestationClient {
+    async fetchModelAttestations(args) { if (stage === 'attest') throw sdkFailure(status); return super.fetchModelAttestations(args); }
+    async fetchCompletionSignature(args) { if (stage === 'receipt') throw sdkFailure(status); return super.fetchCompletionSignature(args); }
+  } };
+  const result = await execute(payload(), { ...f, sdk });
+  assert.deepEqual(result, { type: 'error', code: 'upstream', stage, upstreamStatus: status });
+});
+
+for (const [label, stage, successes] of [['attestation', 'attest', 2], ['signature', 'receipt', 2], ['attestation', 'attest', 1], ['signature', 'receipt', 1]]) test(`engine retries a throttled ${label} call and still verifies (${successes} retries)`, async () => {
+  const f = fixture({ throttle: [label, successes, 429] });
+  const result = await execute(payload(), f);
+  assert.equal(result.type, 'response');
+  assert.equal(f.calls.filter((c) => c === (label === 'attestation' ? 'fetchAttestation' : 'signature')).length, successes + 1);
+});
+
+for (const [label, stage] of [['attestation', 'attest'], ['signature', 'receipt']]) test(`engine exhausts bounded ${label} retries and reports upstream`, async () => {
+  const f = fixture({ throttle: [label, 99, 429] });
+  assert.deepEqual(await execute(payload(), f), { type: 'error', code: 'upstream', stage, upstreamStatus: 429 });
+  assert.equal(f.calls.filter((c) => c === (label === 'attestation' ? 'fetchAttestation' : 'signature')).length, 4); // three retries
+});
+
+test('engine never retries billable inference on HTTP 429', async () => {
+  const f = fixture({ status: 429 });
+  const result = await execute(payload(), f);
+  assert.deepEqual(result, { type: 'error', code: 'upstream', stage: 'inference', upstreamStatus: 429 });
+  assert.equal(f.posts.length, 1);
+});
+
+function sdkFailure(status) {
+  return Object.assign(new Error(secret), { failure: { code: 'api.http_status', details: { resource: 'venice', status } } });
+}
 
 for (const destination of ['http://api.venice.ai/api/v1/attestation/report', 'https://untrusted.example/api/v1/attestation/report', `${BASE_URL}/unknown`]) test(`engine metadata refuses ${destination}`, async () => {
   const f = fixture({ badMetadata: destination }); assert.equal((await execute(payload(), f)).code, 'verification'); assert.equal(f.posts.length, 0);
