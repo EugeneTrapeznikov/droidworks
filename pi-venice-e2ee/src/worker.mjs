@@ -25,7 +25,7 @@ export function readRequestFrame(input) {
         const bytes = Buffer.concat(chunks, size);
         if (newline !== chunk.length - 1) return finish(true);
         const frame = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, -1)));
-        if (frame.type !== 'request' || Object.keys(frame).some(key => !['type', 'payload', 'apiKey'].includes(key)) ||
+        if (frame.type !== 'request' || Object.keys(frame).some(key => !['type', 'payload', 'apiKey', 'attestation'].includes(key)) ||
             typeof frame.apiKey !== 'string' || !/^[\x21-\x7e]{1,512}$/.test(frame.apiKey)) return finish(true);
         validatePayload(frame.payload);
         finish(false, frame);
@@ -59,7 +59,7 @@ async function main() {
     onProgress('runtime');
     if (!supportsNode(process.versions.node)) throw new Error('Unsupported runtime');
     onProgress('request');
-    const { payload, apiKey } = await readRequestFrame(process.stdin);
+    const { payload, apiKey, attestation } = await readRequestFrame(process.stdin);
     working = true;
     process.stdin.on('data', parentGone);
     process.stdin.resume();
@@ -67,7 +67,7 @@ async function main() {
     onProgress('runtime');
     const sdk = await import('@nearai/inference-sdk/node');
     controller.signal.throwIfAborted();
-    result = await execute(payload, { sdk, apiKey, signal: controller.signal, onProgress });
+    result = await execute(payload, { sdk, apiKey, signal: controller.signal, onProgress, attestation });
   } catch {
     result = { type: 'error', code: stage === 'request' ? 'protocol' : 'runtime', stage };
   }

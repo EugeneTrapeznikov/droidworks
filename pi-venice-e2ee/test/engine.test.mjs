@@ -4,7 +4,7 @@ import { PassThrough } from 'node:stream';
 import { spawn } from 'node:child_process';
 import { RETRY_DELAYS_MS, execute, readBounded, validatePayload } from '../src/engine.mjs';
 import { readRequestFrame } from '../src/worker.mjs';
-import { BASE_URL, CHAT_URL, MAX_REQUEST_BYTES, MAX_REQUEST_FRAME_BYTES, MODEL_ROUTES, STAGES, MAX_PROGRESS_FRAMES, supportsNode } from '../src/protocol.mjs';
+import { BASE_URL, CHAT_URL, MAX_ATTESTATION_BYTES, MAX_REQUEST_BYTES, MAX_REQUEST_FRAME_BYTES, MODEL_ROUTES, STAGES, MAX_PROGRESS_FRAMES, supportsNode } from '../src/protocol.mjs';
 
 const alias = Object.keys(MODEL_ROUTES)[0], secret = 'SYNTHETIC_TEST_VALUE';
 const payload = (stream = false) => ({ model: alias, stream, messages: [
@@ -97,7 +97,7 @@ function fixture(options = {}) {
     assert.equal(url.searchParams.get('signing_algo'), 'ed25519');
     return new Response('{}');
   };
-  return { sdk, fetch, apiKey: secret, signal: options.signal, calls, posts, stages, onProgress(stage) {
+  return { sdk, fetch, apiKey: secret, signal: options.signal, calls, posts, stages, rawReports, binding, onProgress(stage) {
     assert.equal(arguments.length, 1); assert.ok(STAGES.includes(stage));
     stages.push(stage); calls.push(`stage:${stage}`);
   } };
@@ -169,6 +169,28 @@ test('default retry budget outlasts the measured attestation recovery window', (
   // Live measurement: ~6-7 fetches per rolling ~60 s window, recovering ~50 s after it empties.
   assert.equal(RETRY_DELAYS_MS.length, 4);
   assert.ok(RETRY_DELAYS_MS.reduce((total, ms) => total + ms, 0) >= 60_000);
+});
+
+test('engine reuses provided evidence without fetching and still verifies every candidate', async () => {
+  const f = fixture();
+  const result = await execute(payload(), { ...f, attestation: { attestations: f.rawReports, clientBinding: f.binding } });
+  assert.equal(result.type, 'response');
+  assert.equal(f.calls.includes('fetchAttestation'), false);
+  assert.equal(f.calls.filter((call) => call === 'verifyAttestation').length, 2);
+  assert.deepEqual(result.attestation, { attestations: [{ slot: 1 }, { slot: 2 }], clientBinding: { nonce: 'sdk-nonce' } });
+});
+
+for (const [name, attestation] of [
+  ['no candidates', { attestations: [], clientBinding: { nonce: 'n' } }],
+  ['no binding', { attestations: [{ slot: 1 }], clientBinding: undefined }],
+  ['non-object candidate', { attestations: ['report'], clientBinding: { nonce: 'n' } }],
+  ['oversized', { attestations: [{ slot: 'x'.repeat(MAX_ATTESTATION_BYTES) }], clientBinding: { nonce: 'n' } }],
+]) test(`engine refuses reused evidence with ${name} before inference`, async () => {
+  const f = fixture();
+  const result = await execute(payload(), { ...f, attestation });
+  assert.deepEqual(result, { type: 'error', code: 'request', stage: 'attest' });
+  assert.equal(f.posts.length, 0);
+  assert.equal(f.calls.includes('fetchAttestation'), false);
 });
 
 test('engine never retries billable inference on HTTP 429', async () => {
@@ -428,7 +450,9 @@ for (const [name, options] of [['JSON', {}], ['SSE', { stream: true }], ['invali
       if (options.rejectReceipt) assert.deepEqual(terminal, { type: 'error', code: 'verification', stage: 'verify' });
       else {
         assert.deepEqual(terminal, { type: 'response', status: 200, contentType: options.stream ? 'text/event-stream' : 'application/json',
-          body: (options.stream ? sseBytes : jsonBytes).toString('base64') });
+          body: (options.stream ? sseBytes : jsonBytes).toString('base64'),
+          // Evidence for the next turn to reuse; it is re-verified, never trusted as pre-verified.
+          attestation: { attestations: [{ slot: 1 }, { slot: 2 }], clientBinding: { nonce: 'synthetic-nonce' } } });
       }
     } finally { run.child.kill('SIGKILL'); }
   });

@@ -7,6 +7,11 @@ export const MIN_NODE = [24, 22, 1];
 export const MAX_REQUEST_BYTES = 10 * 1024 * 1024;
 export const MAX_REQUEST_FRAME_BYTES = MAX_REQUEST_BYTES + 4096;
 export const MAX_BODY_BYTES = 32 * 1024 * 1024;
+export const MAX_ATTESTATION_BYTES = 1024 * 1024;
+// One attestation fetch per model call is what exhausts Venice's 6-9 fetches per rolling ~60 s
+// window. Reusing fetched evidence for this long keeps a turn under the ceiling; every reuse is
+// still re-verified locally, and a rotated signer fails closed at decrypt or at the receipt.
+export const ATTESTATION_TTL_MS = 45_000;
 export const MAX_FRAME_BYTES = Math.ceil(MAX_BODY_BYTES * 4 / 3) + 16_384;
 export const MAX_PROGRESS_FRAMES = 32;
 export const ERROR_CODES = Object.freeze(["configuration", "runtime", "request", "protocol", "verification", "empty", "upstream", "aborted"]);

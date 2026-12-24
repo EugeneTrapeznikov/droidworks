@@ -6,7 +6,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import { createVerifiedFetch } from "../src/transport.ts";
-import { CHAT_URL, ERROR_CODES, STAGES, MAX_REQUEST_BYTES, MAX_BODY_BYTES, MAX_FRAME_BYTES, MAX_PROGRESS_FRAMES } from "../src/protocol.mjs";
+import { ATTESTATION_TTL_MS, CHAT_URL, ERROR_CODES, STAGES, MAX_REQUEST_BYTES, MAX_BODY_BYTES, MAX_FRAME_BYTES, MAX_PROGRESS_FRAMES } from "../src/protocol.mjs";
 
 const KEY = "synthetic-stdin-only-key";
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -307,4 +307,35 @@ test("createVerifiedFetch interoperates with a real local fixture child over pri
   assert.equal(result.status, 200);
   assert.deepEqual(seen, ["verify"]);
   assert.deepEqual(await result.json(), { choices: [{ message: { content: "你好", tool_calls: [{ id: "synthetic-call" }] } }] });
+});
+
+test("createVerifiedFetch reuses fetched evidence and clears it after a failure", async () => {
+  const evidence = { attestations: [{ slot: 1 }], clientBinding: { nonce: "synthetic-nonce" } };
+  let fail = false;
+  const h = harness((child) => fail
+    ? child.respond({ type: "error", code: "upstream", stage: "attest" })
+    : child.respond({ ...responseFrame(), attestation: evidence }));
+  assert.equal((await call(h.fetch)).status, 200);
+  assert.equal(Object.hasOwn(JSON.parse(h.children[0].input), "attestation"), false);
+  assert.equal((await call(h.fetch)).status, 200);
+  assert.deepEqual(JSON.parse(h.children[1].input).attestation, evidence);
+  fail = true;
+  await errorResponse(await call(h.fetch), "upstream", "attest");
+  fail = false;
+  assert.equal((await call(h.fetch)).status, 200);
+  assert.equal(Object.hasOwn(JSON.parse(h.children[3].input), "attestation"), false);
+});
+
+test("createVerifiedFetch scopes evidence to its model and lifetime", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const evidence = { attestations: [{ slot: 1 }], clientBinding: { nonce: "synthetic-nonce" } };
+  const h = harness((child) => child.respond({ ...responseFrame(), attestation: evidence }));
+  await call(h.fetch, { model: "synthetic-model", messages: [] });
+  await call(h.fetch, { model: "synthetic-other-model", messages: [] });
+  assert.equal(Object.hasOwn(JSON.parse(h.children[1].input), "attestation"), false);
+  await call(h.fetch, { model: "synthetic-other-model", messages: [] });
+  assert.deepEqual(JSON.parse(h.children[2].input).attestation, evidence);
+  t.mock.timers.setTime(Date.now() + ATTESTATION_TTL_MS + 1);
+  await call(h.fetch, { model: "synthetic-other-model", messages: [] });
+  assert.equal(Object.hasOwn(JSON.parse(h.children[3].input), "attestation"), false);
 });

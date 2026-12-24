@@ -71,7 +71,9 @@ A missing or unsupported helper produces a setup error. The package has no Pytho
 - `/venice-e2ee doctor`: inspect local runtime/authentication setup without billable inference. Configured credentials are reported without their value.
 - The status line shows fixed verification/generation phases. Provider payloads are excluded.
 
-Each model completion uses a fresh helper and fresh attestation retrieval. The entire encrypted upstream response is buffered, decrypted, and receipt-verified before Pi receives content. **Expect a quiet generation interval followed by buffered output**, with progress explaining the stage. A tool-result follow-up is another complete verified model request.
+Each model completion uses a fresh helper. The entire encrypted upstream response is buffered, decrypted, and receipt-verified before Pi receives content. **Expect a quiet generation interval followed by buffered output**, with progress explaining the stage. A tool-result follow-up is another complete verified model request.
+
+Attestation evidence is fetched once and reused for 45 s per model, because Venice throttles that lookup to 6–9 fetches per rolling ~60 s window. Reused evidence is still verified locally on every turn, and the per-turn receipt still binds the exact encrypted request and response bytes. See `SECURITY.md` for what reuse does and does not weaken.
 
 There are no automatic inference retries or alternate-provider/plaintext fallbacks. A verification rejection may follow billable inference. Retry deliberately after resolving the cause.
 

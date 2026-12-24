@@ -1,4 +1,4 @@
-import { BASE_URL, CHAT_URL, ERROR_CODES, MAX_BODY_BYTES, MAX_REQUEST_BYTES, MODEL_ROUTES, STAGES } from './protocol.mjs';
+import { BASE_URL, CHAT_URL, ERROR_CODES, MAX_ATTESTATION_BYTES, MAX_BODY_BYTES, MAX_REQUEST_BYTES, MODEL_ROUTES, STAGES } from './protocol.mjs';
 
 const signingAlgo = 'ed25519';
 const fail = (code) => { throw Object.assign(new Error('Venice request failed'), { safeCode: code }); };
@@ -67,6 +67,17 @@ export async function readBounded(body, limit = MAX_BODY_BYTES, signal) {
   }
 }
 
+/** Reused evidence from an earlier turn: re-verified locally, never trusted as already verified. */
+export function validateAttestation(attestation) {
+  const valid = attestation && typeof attestation === 'object' && !Array.isArray(attestation) &&
+    Array.isArray(attestation.attestations) && attestation.attestations.length > 0 &&
+    attestation.attestations.every(entry => entry && typeof entry === 'object' && !Array.isArray(entry)) &&
+    attestation.clientBinding && typeof attestation.clientBinding === 'object' &&
+    typeof attestation.clientBinding.nonce === 'string';
+  if (!valid || Buffer.byteLength(JSON.stringify(attestation)) > MAX_ATTESTATION_BYTES) fail('request');
+  return { attestations: attestation.attestations, clientBinding: attestation.clientBinding };
+}
+
 export function validatePayload(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload) ||
       typeof payload.model !== 'string' || !Object.hasOwn(MODEL_ROUTES, payload.model) || typeof payload.stream !== 'boolean' ||
@@ -109,7 +120,7 @@ async function inspectCompletion(bytes, stream) {
 }
 
 // Only this injected seam is used by tests; the CLI always imports the actual SDK.
-export async function execute(payload, { sdk, fetch: fetchImpl = globalThis.fetch, apiKey, signal, onProgress, retryDelaysMs = RETRY_DELAYS_MS } = {}) {
+export async function execute(payload, { sdk, fetch: fetchImpl = globalThis.fetch, apiKey, signal, onProgress, retryDelaysMs = RETRY_DELAYS_MS, attestation } = {}) {
   let stage = 'request';
   const enterStage = (next) => {
     stage = next;
@@ -139,7 +150,8 @@ export async function execute(payload, { sdk, fetch: fetchImpl = globalThis.fetc
     };
     enterStage('attest');
     const client = new sdk.AttestationClient({ apiKey, baseUrl: BASE_URL, fetch: scopedFetch });
-    const fetched = await withRateLimitRetry(() => client.fetchModelAttestations({ model: alias, signingAlgo }), signal, retryDelaysMs);
+    const cached = attestation === undefined ? undefined : validateAttestation(attestation);
+    const fetched = cached ?? await withRateLimitRetry(() => client.fetchModelAttestations({ model: alias, signingAlgo }), signal, retryDelaysMs);
     enterStage('verify');
     if (!fetched.attestations?.length || !fetched.clientBinding) fail('verification');
     const verified = [];
@@ -188,7 +200,9 @@ export async function execute(payload, { sdk, fetch: fetchImpl = globalThis.fetc
     enterStage('response');
     signal?.throwIfAborted();
     if (!completion.actionable) fail('empty');
-    return { type: 'response', status: 200, contentType: payload.stream ? 'text/event-stream' : 'application/json', body: plaintext.toString('base64') };
+    // Evidence that verified here, so a later turn can skip the fetch and re-verify it locally.
+    return { type: 'response', status: 200, contentType: payload.stream ? 'text/event-stream' : 'application/json',
+      body: plaintext.toString('base64'), attestation: { attestations: fetched.attestations, clientBinding: fetched.clientBinding } };
   } catch (error) {
     // The SDK wraps HTTP failures in its own ApiError, which carries the status under failure.details.
     const upstreamStatus = upstreamStatusOf(error);

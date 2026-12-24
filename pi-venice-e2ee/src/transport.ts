@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { validateApiKey } from "./credentials.mjs";
 import { resolveNode, sanitizedEnvironment } from "./runtime.mjs";
-import { CHAT_URL, ERROR_CODES, STAGES, MIN_NODE, MAX_REQUEST_BYTES, MAX_BODY_BYTES, MAX_FRAME_BYTES, MAX_PROGRESS_FRAMES } from "./protocol.mjs";
+import { ATTESTATION_TTL_MS, CHAT_URL, ERROR_CODES, STAGES, MIN_NODE, MAX_REQUEST_BYTES, MAX_BODY_BYTES, MAX_FRAME_BYTES, MAX_PROGRESS_FRAMES, MAX_ATTESTATION_BYTES } from "./protocol.mjs";
 
 const MAX_PROGRESS_BYTES = 1024;
 export interface VerifiedFetchConfig {
@@ -23,8 +23,27 @@ function failure(code: string, stage: string): Response {
   });
 }
 
+/** Fetched-evidence cache: one entry, because a turn runs one model at a time. */
+interface AttestationCache {
+  model: string;
+  expiresAt: number;
+  value: unknown;
+}
+
 /** One isolated worker; release native bytes only after verified terminal frame, EOF and clean close. */
 export function createVerifiedFetch(config: VerifiedFetchConfig, spawnProcess: typeof spawn = spawn): typeof fetch {
+  // Reusing evidence does not skip verification: the worker re-verifies it on every turn, and a
+  // rotated signer fails closed at decrypt or at the receipt. An error clears the entry so the
+  // next turn fetches fresh evidence.
+  let cache: AttestationCache | undefined;
+  const cachedFor = (model: unknown): unknown => {
+    if (!cache || cache.model !== model || cache.expiresAt <= Date.now()) return undefined;
+    return cache.value;
+  };
+  const store = (model: unknown, value: unknown) => {
+    cache = typeof model === "string" && value === undefined ? undefined
+      : { model: model as string, expiresAt: Date.now() + ATTESTATION_TTL_MS, value };
+  };
   return (input, init) => {
     let request: Request;
     try { request = new Request(input, init); } catch { return Promise.resolve(failure("request", "request")); }
@@ -33,7 +52,9 @@ export function createVerifiedFetch(config: VerifiedFetchConfig, spawnProcess: t
       let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
       let settled = false, ended = false, closed = false, exitCode: number | null = null;
       let stage = "request", total = 0, lineBytes = 0, progressCount = 0;
+      let cacheModel: unknown;
       let verified: Response | undefined;
+      let acceptedAttestation: unknown;
       let lineBuffer: Buffer = Buffer.alloc(1024);
       const cleanup = (kill: boolean) => {
         request.signal.removeEventListener("abort", abort);
@@ -47,7 +68,9 @@ export function createVerifiedFetch(config: VerifiedFetchConfig, spawnProcess: t
       };
       const fail = (code = "protocol", phase = "response") => {
         if (settled) return;
-        settled = true; cleanup(true); resolve(failure(code, phase));
+        settled = true; cleanup(true);
+        if (code === "upstream" || code === "verification" || code === "protocol") store(undefined, undefined);
+        resolve(failure(code, phase));
       };
       const abort = () => {
         if (settled) return;
@@ -56,7 +79,9 @@ export function createVerifiedFetch(config: VerifiedFetchConfig, spawnProcess: t
       const complete = () => {
         if (settled || !ended || !closed) return;
         if (!verified || exitCode !== 0) return fail();
-        settled = true; cleanup(false); resolve(verified);
+        settled = true; cleanup(false);
+        if (acceptedAttestation !== undefined) store(cacheModel, acceptedAttestation);
+        resolve(verified);
       };
       const frame = (bytes: Buffer) => {
         if (verified) return fail();
@@ -73,9 +98,12 @@ export function createVerifiedFetch(config: VerifiedFetchConfig, spawnProcess: t
             || typeof value.body !== "string" || value.body.length > 4 * Math.ceil(MAX_BODY_BYTES / 3)) return fail();
           const decoded = Buffer.from(value.body, "base64");
           if (decoded.length > MAX_BODY_BYTES || decoded.toString("base64") !== value.body) return fail();
+          const attestationBytes = value.attestation === undefined ? 0 : Buffer.byteLength(JSON.stringify(value.attestation));
+          if (value.attestation !== undefined && (typeof value.attestation !== "object" || attestationBytes > MAX_ATTESTATION_BYTES)) return fail();
           verified = new Response(decoded, { status: 200, headers: {
             "content-type": value.contentType, "x-venice-e2ee-verification": "provider_tee",
           } });
+          if (value.attestation !== undefined) acceptedAttestation = value.attestation;
           child!.stdin!.end();
         } catch { fail(); }
       };
@@ -101,6 +129,8 @@ export function createVerifiedFetch(config: VerifiedFetchConfig, spawnProcess: t
           }
           reader?.releaseLock(); reader = undefined;
           const payload = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(body)));
+          cacheModel = payload?.model;
+          const cachedAttestation = cachedFor(cacheModel);
           stage = "runtime";
           const node = resolveNode(config.node === undefined ? undefined : { VENICE_E2EE_NODE: config.node });
           if (settled) return;
@@ -150,7 +180,7 @@ export function createVerifiedFetch(config: VerifiedFetchConfig, spawnProcess: t
           });
           if (settled) { cleanup(true); return; }
           if (request.signal.aborted) return abort();
-          child.stdin.write(JSON.stringify({ type: "request", payload, apiKey }) + "\n");
+          child.stdin.write(JSON.stringify({ type: "request", payload, apiKey, attestation: cachedAttestation }) + "\n");
         } catch { fail(stage === "runtime" ? "runtime" : "request", stage); }
       })();
     });
