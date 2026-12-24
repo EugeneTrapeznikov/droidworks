@@ -1,6 +1,6 @@
 {
   "name": "pi-venice-e2ee",
-  "version": "0.1.0-beta.2",
+  "version": "0.1.0-beta.3",
   "description": "Unofficial Venice near-v4 E2EE provider for Pi with native tools and verified worker receipts.",
   "keywords": [
     "pi-package",

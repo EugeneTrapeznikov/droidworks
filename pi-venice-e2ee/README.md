@@ -75,7 +75,7 @@ Each model completion uses a fresh helper and fresh attestation retrieval. The e
 
 There are no automatic inference retries or alternate-provider/plaintext fallbacks. A verification rejection may follow billable inference. Retry deliberately after resolving the cause.
 
-Only the two non-billable lookups are retried: each attestation and receipt fetch gets up to three retries with 2 s, 8 s, and 20 s backoff on HTTP 429 or 503, because Venice throttles those endpoints. The turn itself is never replayed. A throttle that outlasts the retries is reported as `upstream`, never as a verification failure.
+Only the two non-billable lookups are retried: each attestation and receipt fetch gets up to four retries with 2 s, 8 s, 20 s, and 32 s backoff on HTTP 429 or 503, because Venice throttles those endpoints. The total outlasts the measured ~60 s attestation window. The turn itself is never replayed. A throttle that outlasts the retries is reported as `upstream`, never as a verification failure.
 
 ## Models
 

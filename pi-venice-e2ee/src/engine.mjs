@@ -5,7 +5,11 @@ const fail = (code) => { throw Object.assign(new Error('Venice request failed'),
 
 // Retryable upstream conditions on the non-billable attestation/receipt lookups.
 const RETRY_STATUSES = Object.freeze([429, 503]);
-const RETRY_DELAYS_MS = Object.freeze([2000, 8000, 20000]); // Three retries outlast the observed ~40 s attestation window.
+// Measured 2026-12-24 against the live endpoint: the attestation bucket holds ~6-7 fetches per
+// rolling ~60 s window and recovers ~50 s after it empties. A 429 does not extend the window, so
+// these waits are free; the tail must outlast the recovery or a wall hit at the window's start
+// still surfaces as an upstream failure.
+export const RETRY_DELAYS_MS = Object.freeze([2000, 8000, 20000, 32000]);
 
 /** SDK failures nest the original transport error, so the status can sit at any depth. */
 function upstreamStatusOf(error) {
@@ -26,12 +30,12 @@ const sleep = (ms, signal) => new Promise((resolve, reject) => {
 });
 
 /** Attestation and signature lookups are not billable, so a bounded retry is safe there. */
-async function withRateLimitRetry(operation, signal) {
+async function withRateLimitRetry(operation, signal, delays) {
   for (let attempt = 0; ; attempt++) {
     try { return await operation(); } catch (error) {
-      if (attempt >= RETRY_DELAYS_MS.length || !RETRY_STATUSES.includes(upstreamStatusOf(error))) throw error;
+      if (attempt >= delays.length || !RETRY_STATUSES.includes(upstreamStatusOf(error))) throw error;
       signal?.throwIfAborted();
-      await sleep(RETRY_DELAYS_MS[attempt], signal);
+      await sleep(delays[attempt], signal);
     }
   }
 }
@@ -105,7 +109,7 @@ async function inspectCompletion(bytes, stream) {
 }
 
 // Only this injected seam is used by tests; the CLI always imports the actual SDK.
-export async function execute(payload, { sdk, fetch: fetchImpl = globalThis.fetch, apiKey, signal, onProgress } = {}) {
+export async function execute(payload, { sdk, fetch: fetchImpl = globalThis.fetch, apiKey, signal, onProgress, retryDelaysMs = RETRY_DELAYS_MS } = {}) {
   let stage = 'request';
   const enterStage = (next) => {
     stage = next;
@@ -135,7 +139,7 @@ export async function execute(payload, { sdk, fetch: fetchImpl = globalThis.fetc
     };
     enterStage('attest');
     const client = new sdk.AttestationClient({ apiKey, baseUrl: BASE_URL, fetch: scopedFetch });
-    const fetched = await withRateLimitRetry(() => client.fetchModelAttestations({ model: alias, signingAlgo }), signal);
+    const fetched = await withRateLimitRetry(() => client.fetchModelAttestations({ model: alias, signingAlgo }), signal, retryDelaysMs);
     enterStage('verify');
     if (!fetched.attestations?.length || !fetched.clientBinding) fail('verification');
     const verified = [];
@@ -175,7 +179,7 @@ export async function execute(payload, { sdk, fetch: fetchImpl = globalThis.fetc
     const plaintext = await readBounded(decrypted.body, MAX_BODY_BYTES, signal);
     const completion = await inspectCompletion(plaintext, payload.stream);
     enterStage('receipt');
-    const signature = await withRateLimitRetry(() => client.fetchCompletionSignature({ completionId: completion.id, signingAlgo }), signal);
+    const signature = await withRateLimitRetry(() => client.fetchCompletionSignature({ completionId: completion.id, signingAlgo }), signal, retryDelaysMs);
     enterStage('verify');
     if (signature.kind !== 'provider_tee') fail('verification');
     const candidates = sdk.findModelAttestationsForSignature({ attestations: verified, signature });

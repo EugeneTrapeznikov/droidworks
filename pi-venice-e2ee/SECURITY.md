@@ -8,7 +8,7 @@ For every inference turn through `venice-e2ee-v4`, native conversation content i
 
 The helper verifies fresh nonce/key bindings, CPU TCB `UpToDate`, required GPU evidence, and the expected canonical model label. All returned attestation reports must pass. A completed response is accepted only with a `provider_tee` receipt matching an originally verified worker and binding the exact encrypted request and response bytes. Gateway receipts are rejected.
 
-Pi receives answer content and native tool calls only after those checks complete. The upstream stream is buffered. Failed verification produces an error; it does not select a different provider, use plaintext inference, or automatically replay inference. Only the non-billable attestation and receipt lookups retry (three attempts, 2 s/8 s/20 s backoff, HTTP 429/503 only), and a persistent throttle reports as `upstream` rather than as a verification failure. A rejected response may still have incurred provider charges.
+Pi receives answer content and native tool calls only after those checks complete. The upstream stream is buffered. Failed verification produces an error; it does not select a different provider, use plaintext inference, or automatically replay inference. Only the non-billable attestation and receipt lookups retry (four attempts, 2 s/8 s/20 s/32 s backoff, HTTP 429/503 only), and a persistent throttle reports as `upstream` rather than as a verification failure. A rejected response may still have incurred provider charges.
 
 ## Trust assumptions and limits
 

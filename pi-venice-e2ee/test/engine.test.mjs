@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { PassThrough } from 'node:stream';
 import { spawn } from 'node:child_process';
-import { execute, readBounded, validatePayload } from '../src/engine.mjs';
+import { RETRY_DELAYS_MS, execute, readBounded, validatePayload } from '../src/engine.mjs';
 import { readRequestFrame } from '../src/worker.mjs';
 import { BASE_URL, CHAT_URL, MAX_REQUEST_BYTES, MAX_REQUEST_FRAME_BYTES, MODEL_ROUTES, STAGES, MAX_PROGRESS_FRAMES, supportsNode } from '../src/protocol.mjs';
 
@@ -148,21 +148,27 @@ for (const [label, stage] of [['attestation', 'attest'], ['signature', 'receipt'
     async fetchModelAttestations(args) { if (stage === 'attest') throw sdkFailure(status); return super.fetchModelAttestations(args); }
     async fetchCompletionSignature(args) { if (stage === 'receipt') throw sdkFailure(status); return super.fetchCompletionSignature(args); }
   } };
-  const result = await execute(payload(), { ...f, sdk });
+  const result = await execute(payload(), { ...f, sdk, retryDelaysMs: [1, 1, 1, 1] });
   assert.deepEqual(result, { type: 'error', code: 'upstream', stage, upstreamStatus: status });
 });
 
 for (const [label, stage, successes] of [['attestation', 'attest', 2], ['signature', 'receipt', 2], ['attestation', 'attest', 1], ['signature', 'receipt', 1]]) test(`engine retries a throttled ${label} call and still verifies (${successes} retries)`, async () => {
   const f = fixture({ throttle: [label, successes, 429] });
-  const result = await execute(payload(), f);
+  const result = await execute(payload(), { ...f, retryDelaysMs: [1, 1, 1, 1] });
   assert.equal(result.type, 'response');
   assert.equal(f.calls.filter((c) => c === (label === 'attestation' ? 'fetchAttestation' : 'signature')).length, successes + 1);
 });
 
 for (const [label, stage] of [['attestation', 'attest'], ['signature', 'receipt']]) test(`engine exhausts bounded ${label} retries and reports upstream`, async () => {
   const f = fixture({ throttle: [label, 99, 429] });
-  assert.deepEqual(await execute(payload(), f), { type: 'error', code: 'upstream', stage, upstreamStatus: 429 });
-  assert.equal(f.calls.filter((c) => c === (label === 'attestation' ? 'fetchAttestation' : 'signature')).length, 4); // three retries
+  assert.deepEqual(await execute(payload(), { ...f, retryDelaysMs: [1, 1, 1, 1] }), { type: 'error', code: 'upstream', stage, upstreamStatus: 429 });
+  assert.equal(f.calls.filter((c) => c === (label === 'attestation' ? 'fetchAttestation' : 'signature')).length, 5); // four retries
+});
+
+test('default retry budget outlasts the measured attestation recovery window', () => {
+  // Live measurement: ~6-7 fetches per rolling ~60 s window, recovering ~50 s after it empties.
+  assert.equal(RETRY_DELAYS_MS.length, 4);
+  assert.ok(RETRY_DELAYS_MS.reduce((total, ms) => total + ms, 0) >= 60_000);
 });
 
 test('engine never retries billable inference on HTTP 429', async () => {
