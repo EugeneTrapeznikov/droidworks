@@ -62,3 +62,42 @@ jobs:
       - uses: oven-sh/setup-bun@v2
       - run: npm ci
       - run: bun test
+
+  pi-venice-e2ee:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            node: '24.22.1'
+          - os: ubuntu-latest
+            node: '26'
+          - os: macos-latest
+            node: '26'
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: pi-venice-e2ee
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci --ignore-scripts --legacy-peer-deps
+      - run: npm test
+      - run: npm run typecheck
+      - run: npm run test:package
+
+  pi-venice-e2ee-host22:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: pi-venice-e2ee
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.22.2'
+      - run: npm ci --ignore-scripts --legacy-peer-deps
+      - run: npm test
+      - run: npm run typecheck

@@ -1,0 +1,37 @@
+{
+  "name": "pi-venice-e2ee",
+  "version": "0.1.0-beta.1",
+  "description": "Unofficial Venice near-v4 E2EE provider for Pi with native tools and verified worker receipts.",
+  "keywords": ["pi-package", "pi", "venice", "e2ee", "tee"],
+  "license": "MIT",
+  "author": "Eugene Trapeznikov",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/EugeneTrapeznikov/droidworks.git",
+    "directory": "pi-venice-e2ee"
+  },
+  "homepage": "https://github.com/EugeneTrapeznikov/droidworks/tree/main/pi-venice-e2ee",
+  "type": "module",
+  "engines": { "node": ">=22.22.2" },
+  "files": ["src/", "README.md", "LICENSE", "SECURITY.md", "CHANGELOG.md", "THIRD-PARTY-NOTICES.md"],
+  "pi": { "extensions": ["./src/index.ts"] },
+  "scripts": {
+    "test": "node --experimental-strip-types --test test/*.test.mjs test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "test:package": "node scripts/check-package.mjs"
+  },
+  "dependencies": {
+    "@nearai/inference-sdk": "0.5.0",
+    "openai": "7.72.0"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "1.11.0",
+    "@earendil-works/pi-coding-agent": "1.11.0",
+    "@types/node": "22.19.0",
+    "typescript": "5.9.3"
+  }
+}

@@ -1,0 +1,9 @@
+node_modules/
+.env
+.env.*
+.npmrc
+*.tgz
+*.log
+coverage/
+private/
+*.jsonl
