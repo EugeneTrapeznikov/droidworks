@@ -1,5 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DefaultResourceLoader, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { createModels, InMemoryCredentialStore, createAssistantMessageEventStream, normalizeContext } from "@earendil-works/pi-ai";
 import type { ApiKeyCredential, AssistantMessage, AuthContext, AuthPrompt, Provider, ProviderStreams, RefreshModelsContext, StreamOptions } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
@@ -261,12 +265,12 @@ test("actual first-party adapter makes only one attempt on transport failure", a
   assert.doesNotMatch(result.errorMessage ?? "", new RegExp(key));
 });
 
-function fakePi() {
+function fakePi(onProvider?: (provider: Provider) => void) {
   const providers: Provider[] = [];
   const handlers = new Map<string, (event: unknown, context: ExtensionContext) => unknown>();
   let command: { handler(args: string, context: ExtensionContext): Promise<void> };
   const pi = {
-    registerProvider: (provider: Provider) => { providers.push(provider); },
+    registerProvider: (provider: Provider) => { onProvider?.(provider); providers.push(provider); },
     registerCommand: (name: string, value: typeof command) => { assert.equal(name, "venice-e2ee"); command = value; },
     on: (event: string, handler: (event: unknown, context: ExtensionContext) => unknown) => { handlers.set(event, handler); },
   } as unknown as ExtensionAPI;
@@ -281,11 +285,92 @@ function uiContext(hasUI = true) {
   return { context, statuses, notices };
 }
 
+async function withStartupMode(flag: string | undefined, offline: boolean, run: () => Promise<void>) {
+  const previousFlag = process.env.PI_OFFLINE, previousArgs = process.argv;
+  if (flag === undefined) delete process.env.PI_OFFLINE;
+  else process.env.PI_OFFLINE = flag;
+  process.argv = previousArgs.filter(arg => arg !== "--offline");
+  if (offline) process.argv.push("--offline");
+  try { await run(); } finally {
+    process.argv = previousArgs;
+    if (previousFlag === undefined) delete process.env.PI_OFFLINE;
+    else process.env.PI_OFFLINE = previousFlag;
+  }
+}
+
+test("cold startup awaits bounded public discovery and exposes both models at registration", async () => {
+  await withStartupMode(undefined, false, async () => {
+    const initial = models();
+    let release!: (value: typeof initial) => void;
+    const catalog = new Promise<typeof initial>(resolve => { release = resolve; });
+    const fake = fakePi(provider => assert.deepEqual(provider.getModels(), initial));
+    let calls = 0, resolved = false;
+    const loading = registerVenice(fake.pi, { catalog: async input => {
+      calls++; assert.ok(input instanceof AbortSignal); assert.equal(input.aborted, false);
+      return catalog;
+    } }).then(() => { resolved = true; });
+    assert.equal(calls, 1); assert.equal(resolved, false); assert.equal(fake.providers.length, 0);
+    release(initial); await loading;
+    assert.equal(resolved, true); assert.equal(fake.providers[0].getModels().length, 2);
+  });
+});
+
+test("cold startup honors CLI offline and PI_OFFLINE without catalog network or invented models", async () => {
+  for (const [flag, offline] of [[undefined, true], ["1", false], ["true", false], ["yes", false], ["TRUE", false]] as const) {
+    await withStartupMode(flag, offline, async () => {
+      const fake = fakePi();
+      let calls = 0;
+      await registerVenice(fake.pi, { catalog: async () => { calls++; return models(); } });
+      assert.equal(calls, 0);
+      assert.deepEqual(fake.providers[0].getModels(), []);
+    });
+  }
+});
+
+test("cold startup catalog outage warns safely, registers only its empty provider and permits refresh retry", async t => {
+  await withStartupMode("false", false, async () => {
+    const warning = t.mock.method(console, "warn", () => {});
+    let fail = true, calls = 0;
+    const fake = fakePi();
+    await registerVenice(fake.pi, { catalog: async () => {
+      calls++; if (fail) throw new Error(key); return models();
+    } });
+    assert.equal(fake.providers.length, 1); assert.deepEqual(fake.providers[0].getModels(), []);
+    assert.equal(warning.mock.calls.length, 1);
+    assert.match(String(warning.mock.calls[0].arguments[0]), /retry model refresh/);
+    assert.doesNotMatch(String(warning.mock.calls[0].arguments[0]), new RegExp(key));
+    fail = false; await refresh(fake.providers[0]);
+    assert.equal(fake.providers[0].getModels().length, 2); assert.equal(calls, 2);
+  });
+});
+
+test("real resource loader awaits discovery before queuing native registration for startup selection", async () => {
+  await withStartupMode(undefined, false, async () => {
+    const directory = await mkdtemp(join(tmpdir(), "pi-e2ee-loader-"));
+    try {
+      const loader = new DefaultResourceLoader({ cwd: directory, agentDir: directory,
+        settingsManager: SettingsManager.inMemory(), noExtensions: true, noSkills: true,
+        noPromptTemplates: true, noThemes: true, noContextFiles: true,
+        extensionFactories: [pi => registerVenice(pi, { catalog: async () => models() })],
+      });
+      await loader.reload();
+      const loaded = loader.getExtensions();
+      assert.deepEqual(loaded.errors, []);
+      const registrations = loaded.runtime.pendingNativeProviderRegistrations;
+      assert.equal(registrations.length, 1);
+      const host = createModels({ authContext: ctx({ VENICE_API_KEY: key }) });
+      host.setProvider(registrations[0].provider);
+      assert.equal(host.getModels(PROVIDER_ID).length, 2);
+      assert.ok(host.getModel(PROVIDER_ID, model.id));
+    } finally { await rm(directory, { recursive: true, force: true }); }
+  });
+});
+
 test("factory registers one native provider; doctor is local, honors scoped runtime and never infers or mutates configuration", async () => {
   const fake = fakePi(), ui = uiContext();
-  let probes = 0;
-  registerVenice(fake.pi, {
-    catalog: async () => assert.fail("Doctor must not fetch a catalog"),
+  let probes = 0, catalogs = 0;
+  await registerVenice(fake.pi, {
+    catalog: async () => { catalogs++; return []; },
     verifiedFetch: () => assert.fail("Doctor must not infer"),
     node: env => { assert.equal(env?.VENICE_E2EE_NODE, "/synthetic/scoped-node"); return "/synthetic/scoped-node"; },
     runtime: async node => { probes++; assert.equal(node, "/synthetic/scoped-node"); return { node, version: "v24.22.1", supported: true }; },
@@ -294,7 +379,9 @@ test("factory registers one native provider; doctor is local, honors scoped runt
   assert.equal(fake.providers[0].imageApis, undefined); assert.equal(fake.providers[0].classifierApis, undefined);
   assert.equal(fake.providers[0].generateImages, undefined); assert.equal(fake.providers[0].classify, undefined);
   assert.deepEqual(fake.providers[0].getModels(), []);
+  const startupCatalogs = catalogs;
   await fake.command().handler("doctor", ui.context);
+  assert.equal(catalogs, startupCatalogs);
   assert.equal(probes, 1);
   assert.match(ui.notices[0], /auth configured; Node v24.22.1 supported; SDK 0.5.0; Pi 1.11.0/);
   assert.match(ui.notices[0], /No inference performed/);
@@ -309,7 +396,7 @@ test("metadata-only progress clears on completion/abort/shutdown and is harmless
     const fake = fakePi(), ui = uiContext(hasUI);
     const stream = createAssistantMessageEventStream();
     let config: VerifiedFetchConfig | undefined;
-    registerVenice(fake.pi, { node: () => "/synthetic/node",
+    await registerVenice(fake.pi, { catalog: async () => [], node: () => "/synthetic/node",
       adapter: { stream: () => stream, streamSimple: () => stream },
       verifiedFetch: input => { config = input; return async () => Response.json({}); },
     });
@@ -338,7 +425,7 @@ test("metadata-only progress clears on completion/abort/shutdown and is harmless
 test("doctor reports missing auth and unsupported runtime without inference or error-secret disclosure", async () => {
   const fake = fakePi(), ui = uiContext();
   ui.context.modelRegistry.getProviderAuth = async () => undefined;
-  registerVenice(fake.pi, { node: () => "/synthetic/node",
+  await registerVenice(fake.pi, { catalog: async () => [], node: () => "/synthetic/node",
     runtime: async (node = "/synthetic/node") => ({ node, version: "v22.22.2", supported: false }),
     verifiedFetch: () => assert.fail("Doctor must not infer"),
   });
@@ -350,8 +437,8 @@ test("doctor reports missing auth and unsupported runtime without inference or e
   assert.doesNotMatch(ui.notices[1], new RegExp(key));
 });
 
-test("host feature/version guards fail clearly before registration", () => {
+test("host feature/version guards fail clearly before registration", async () => {
   for (const version of ["0.9.0", "1.10.9", "invalid"]) assert.throws(() => assertHostCompatibility(version), /requires Pi 1.11/);
   assert.doesNotThrow(() => assertHostCompatibility("1.11.0"));
-  assert.throws(() => registerVenice({} as ExtensionAPI), /requires Pi 1.11/);
+  await assert.rejects(registerVenice({} as ExtensionAPI), /requires Pi 1.11/);
 });

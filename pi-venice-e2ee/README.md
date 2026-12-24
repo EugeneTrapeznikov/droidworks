@@ -81,7 +81,7 @@ Discovery uses the public Venice catalog. An eligible model must advertise onlin
 
 The initial mappings cover the standard and abliterated DeepSeek V4.1 Flash variants. Censorship metadata is a model attribute, separate from encryption eligibility. The default output cap is 16,384 tokens. Image input is unsupported.
 
-Offline startup avoids catalog requests. Catalog failure leaves this provider empty and available for a later refresh; it does not invent models or interfere with other providers. User model overrides remain Pi-owned.
+Online startup completes bounded public catalog discovery before provider registration, so explicit model selection works in a fresh agent directory. Offline startup avoids catalog requests. Catalog failure leaves this provider empty and available for a later refresh; it does not invent models or interfere with other providers. User model overrides remain Pi-owned.
 
 ## Verification and privacy
 

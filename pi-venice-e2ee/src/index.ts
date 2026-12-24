@@ -26,10 +26,11 @@ export interface VeniceDependencies {
   node?: typeof resolveNode;
 }
 
-export function createVeniceProvider(deps: VeniceDependencies = {}, progress?: (stage: string | undefined) => void): Provider<"openai-completions"> {
+export function createVeniceProvider(deps: VeniceDependencies = {}, progress?: (stage: string | undefined) => void,
+  initialModels: readonly Model<"openai-completions">[] = []): Provider<"openai-completions"> {
   assertHostCompatibility();
   const adapter = deps.adapter ?? completions.openAICompletionsApi();
-  let models: readonly Model<"openai-completions">[] = [];
+  let models = initialModels;
   function requestOptions(options: StreamOptions = {}) {
     let apiKey: string;
     try { apiKey = validateApiKey(options.apiKey); } catch {
@@ -78,7 +79,7 @@ export function createVeniceProvider(deps: VeniceDependencies = {}, progress?: (
 }
 
 const stages = new Set(["attest", "verify", "encrypt", "inference", "decrypt", "receipt", "response"]);
-export default function registerVenice(pi: ExtensionAPI, deps: VeniceDependencies = {}): void {
+export default async function registerVenice(pi: ExtensionAPI, deps: VeniceDependencies = {}): Promise<void> {
   assertHostCompatibility();
   if (typeof pi.registerProvider !== "function" || typeof pi.registerCommand !== "function" || typeof pi.on !== "function") {
     throw new Error("Venice E2EE requires Pi 1.11 or newer extension APIs.");
@@ -88,9 +89,16 @@ export default function registerVenice(pi: ExtensionAPI, deps: VeniceDependencie
     if (!currentContext?.hasUI) return;
     try { currentContext.ui.setStatus(PROVIDER_ID, stage && stages.has(stage) ? `Venice E2EE: ${stage}` : undefined); } catch { /* Headless clients may not implement status UI. */ }
   };
+  // Pi snapshots synchronous models at registration, before any online refresh.
+  let initialModels: readonly Model<"openai-completions">[] = [];
+  const offline = process.argv.includes("--offline") || /^(1|true|yes)$/i.test(process.env.PI_OFFLINE ?? "");
+  if (!offline) {
+    try { initialModels = await (deps.catalog ?? fetchCatalog)(AbortSignal.timeout(10_000)); }
+    catch { console.warn("Venice E2EE public catalog unavailable; retry model refresh. Other providers are unaffected."); }
+  }
   pi.on("session_start", (_event, ctx) => { currentContext = ctx; });
   pi.on("session_shutdown", () => { status(undefined); currentContext = undefined; });
-  pi.registerProvider(createVeniceProvider(deps, status));
+  pi.registerProvider(createVeniceProvider(deps, status, initialModels));
   pi.registerCommand("venice-e2ee", {
     description: "Local Venice E2EE checks: /venice-e2ee doctor (no inference)",
     async handler(args, ctx) {
