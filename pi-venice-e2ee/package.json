@@ -1,8 +1,14 @@
 {
   "name": "pi-venice-e2ee",
-  "version": "0.1.0-beta.1",
+  "version": "0.1.0-beta.2",
   "description": "Unofficial Venice near-v4 E2EE provider for Pi with native tools and verified worker receipts.",
-  "keywords": ["pi-package", "pi", "venice", "e2ee", "tee"],
+  "keywords": [
+    "pi-package",
+    "pi",
+    "venice",
+    "e2ee",
+    "tee"
+  ],
   "license": "MIT",
   "author": "Eugene Trapeznikov",
   "repository": {
@@ -12,9 +18,22 @@
   },
   "homepage": "https://github.com/EugeneTrapeznikov/droidworks/tree/main/pi-venice-e2ee",
   "type": "module",
-  "engines": { "node": ">=22.22.2" },
-  "files": ["src/", "README.md", "LICENSE", "SECURITY.md", "CHANGELOG.md", "THIRD-PARTY-NOTICES.md"],
-  "pi": { "extensions": ["./src/index.ts"] },
+  "engines": {
+    "node": ">=22.22.2"
+  },
+  "files": [
+    "src/",
+    "README.md",
+    "LICENSE",
+    "SECURITY.md",
+    "CHANGELOG.md",
+    "THIRD-PARTY-NOTICES.md"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
   "scripts": {
     "test": "node --experimental-strip-types --test test/*.test.mjs test/*.test.ts",
     "typecheck": "tsc --noEmit",

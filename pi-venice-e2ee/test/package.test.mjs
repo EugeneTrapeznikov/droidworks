@@ -5,10 +5,13 @@ import test from 'node:test';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+const changelog = readFileSync(new URL('../CHANGELOG.md', import.meta.url), 'utf8');
 
 test('public manifest declares a narrow Pi package and direct runtime dependencies', () => {
   assert.equal(manifest.name, 'pi-venice-e2ee');
-  assert.equal(manifest.version, '0.1.0-beta.1');
+  // The released version must be the newest changelog heading, so a bump cannot ship undocumented.
+  assert.match(manifest.version, /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
+  assert.equal(manifest.version, changelog.match(/^## (\S+)$/m)?.[1]);
   assert.notEqual(manifest.private, true);
   assert.equal(manifest.license, 'MIT');
   assert.ok(manifest.keywords.includes('pi-package'));
