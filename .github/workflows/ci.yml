@@ -72,8 +72,10 @@ jobs:
             node: '24.22.1'
           - os: ubuntu-latest
             node: '26'
-          - os: macos-latest
-            node: '26'
+          # macOS arm64 is covered by local runs on macOS 26 with Node 26. Hosted macOS
+          # runners starve this job ("not acquired by Runner of type hosted"), which
+          # cancelled it after ~15 min and turned every push red while every other job
+          # passed. Linux covers the platform-independent suite here.
     runs-on: ${{ matrix.os }}
     defaults:
       run:
